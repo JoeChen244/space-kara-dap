@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Space Kara DAP</title>
+<script>
+// Last-resort error display so a startup failure never leaves a black screen.
+window.showFatalError = function (err) {
+  try {
+    var d = document.getElementById('fatal-error');
+    if (!d) {
+      d = document.createElement('div');
+      d.id = 'fatal-error';
+      d.style.cssText = 'position:fixed;left:16px;right:16px;bottom:16px;z-index:9999;background:#3a1414;color:#ffd7d7;border:1px solid #a33;border-radius:10px;padding:14px 16px;font-size:14px;line-height:1.6;white-space:pre-wrap;word-break:break-all;';
+      (document.body || document.documentElement).appendChild(d);
+    }
+    d.textContent = '程式發生錯誤（請截圖回報）：\n' + (err && (err.stack || err.message) || err);
+  } catch (e) {}
+};
+window.addEventListener('error', function (e) { window.showFatalError(e.error || e.message); });
+window.addEventListener('unhandledrejection', function (e) { window.showFatalError(e.reason); });
+</script>
+
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #121212; color: #eee; font-family: "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif; overflow: hidden; height: 100vh; }
+  button { background: #263238; color: #eee; border: none; border-radius: 8px; padding: 10px 16px; font-size: 16px; cursor: pointer; }
+  button:hover { filter: brightness(1.25); }
+  input[type=text] { background: #1e1e1e; color: #eee; border: 1px solid #444; border-radius: 8px; padding: 10px 14px; font-size: 16px; }
+  .page { display: none; height: 100vh; flex-direction: column; }
+  .page.active { display: flex; }
+
+  /* browse */
+  #browse-head { padding: 14px 16px 8px; }
+  #browse-title { font-size: 24px; font-weight: bold; margin-bottom: 10px; display: flex; align-items: center; gap: 10px; letter-spacing: .02em; }
+  #browse-logo { width: 36px; height: 36px; object-fit: contain; flex: none; }
+  #browse-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  #btn-shuffle-all { background: #1565c0; }
+  #color-circle { width: 42px; height: 42px; border-radius: 50%; border: 3px solid #fff; padding: 0; }
+  #search { flex: 1; min-width: 160px; }
+  #path-bar { padding: 8px 16px; color: #9ccc65; font-size: 15px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #path-bar .crumb { cursor: pointer; color: #90caf9; }
+  #path-bar .crumb:hover { text-decoration: underline; }
+  #status { padding: 0 16px 6px; color: #888; font-size: 13px; min-height: 18px; }
+  #resume-card { display: none; margin: 6px 16px 10px; padding: 14px 16px; background: #1b2a1b; border: 1px solid #2e4a2e; border-radius: 12px; align-items: center; gap: 14px; cursor: pointer; }
+  #resume-card.show { display: flex; }
+  #resume-card:hover { filter: brightness(1.2); }
+  #resume-main { flex: 1; min-width: 0; }
+  #resume-label { color: #9ccc65; font-size: 14px; margin-bottom: 3px; }
+  #resume-title { font-size: 19px; font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #resume-sub { color: #aaa; font-size: 14px; margin-top: 2px; }
+  #btn-resume-play { background: #2e7d32; font-size: 18px; padding: 12px 22px; white-space: nowrap; }
+  #btn-resume-clear { background: transparent; color: #888; font-size: 18px; padding: 8px 10px; }
+  #list { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
+  .row { padding: 11px 12px; border-radius: 8px; cursor: pointer; display: flex; justify-content: space-between; gap: 12px; }
+  .row:hover { background: #1f1f1f; }
+  .row.playing { background: #1b2a1b; }
+  .row.folder-result { background: #232323; border: 1px solid #3a3a3a; margin-bottom: 4px; }
+  .row.folder-result:hover { background: #2b2b2b; }
+  .row .main { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .sub { color: #999; font-size: 13px; }
+  .row .count { color: #888; font-size: 13px; white-space: nowrap; }
+  #mini-bar { display: none; align-items: center; gap: 12px; padding: 10px 16px; background: var(--accent-dark, #1c1c1c); color: var(--accent-dark-text, #eee); border-bottom: 1px solid var(--accent-border, #333); cursor: pointer; }
+  #mini-bar.show { display: flex; }
+  #mini-bar button { background: rgba(0,0,0,.28); color: inherit; }
+  #mini-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: bold; }
+
+  /* welcome */
+  #welcome { align-items: center; justify-content: center; gap: 22px; text-align: center; }
+  #welcome h1 { font-size: 34px; }
+  #welcome p { color: #aaa; font-size: 17px; line-height: 1.7; }
+  #btn-pick-first { background: #1565c0; font-size: 20px; padding: 16px 34px; }
+
+  /* now playing */
+  #np-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; }
+  #btn-folder-shuffle { border-radius: 999px; padding: 10px 22px; border: 2px solid #555; background: #222; }
+  #btn-folder-shuffle.on { background: #1565c0; border-color: #1565c0; }
+  #np-body { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 0 40px; text-align: center; }
+  #np-folder { color: #999; font-size: 16px; }
+  #np-title { font-size: 34px; font-weight: bold; word-break: break-all; }
+  #np-artist { color: #bbb; font-size: 20px; }
+  #np-lyric { font-size: 24px; font-weight: bold; cursor: pointer; min-height: 34px; }
+  #np-controls { padding: 10px 40px 30px; }
+  #seek-row { display: flex; align-items: center; gap: 12px; color: #aaa; }
+  #seek { flex: 1; accent-color: #4ade80; }
+  #np-buttons { display: flex; gap: 18px; align-items: center; margin-top: 12px; }
+  #np-buttons button { font-size: 24px; padding: 12px 26px; }
+  #np-cover-wrap { width: min(300px, 42vh); height: min(300px, 42vh); border-radius: 14px; background: #1e1e1e; border: 1px solid #333; display: flex; align-items: center; justify-content: center; overflow: hidden; color: #555; font-size: 64px; }
+  #np-cover { width: 100%; height: 100%; object-fit: cover; display: none; }
+  #np-head-left, #np-head-right { display: flex; gap: 10px; align-items: center; }
+  #k-font-row { position: absolute; bottom: 206px; left: 0; right: 0; display: flex; justify-content: center; align-items: center; gap: 10px; z-index: 5; transition: opacity .3s; color: #ddd; font-size: 16px; flex-wrap: wrap; padding: 0 12px; }
+  #k-font-row select { background: rgba(30,30,30,.9); color: #eee; border: 1px solid #555; border-radius: 8px; padding: 9px 12px; font-size: 16px; }
+  #k-font-row button { background: rgba(40,40,40,.85); font-size: 16px; padding: 10px 16px; }
+  #font-row { display: flex; gap: 10px; align-items: center; margin-top: 16px; flex-wrap: wrap; color: #bbb; font-size: 15px; }
+  #font-select { background: #1e1e1e; color: #eee; border: 1px solid #444; border-radius: 8px; padding: 9px 12px; font-size: 15px; }
+  #font-row button { font-size: 15px; padding: 9px 14px; }
+  #font-status { color: #888; font-size: 13px; }
+  #assoc-row { display: flex; gap: 10px; align-items: center; margin-top: 14px; flex-wrap: wrap; color: #bbb; font-size: 15px; }
+  #assoc-row button { font-size: 15px; padding: 9px 14px; }
+  #assoc-status { color: #888; font-size: 13px; }
+  #assoc-help { color: #777; font-size: 13px; margin-top: 6px; line-height: 1.6; }
+
+  /* karaoke */
+  #karaoke { position: relative; background: #000; cursor: pointer; user-select: none; touch-action: none; }
+  #fx { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #k-lines { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3vh; padding: 0 5vw; text-align: center; pointer-events: none; }
+  #k-prev, #k-next { color: #8a8a8a; font-size: calc(clamp(18px, 3.2vh, 30px) * var(--lyric-scale, 1)); min-height: 1.4em; max-width: 92vw; overflow-wrap: anywhere; }
+  #k-cur { font-size: calc(clamp(30px, 6.5vh, 64px) * var(--lyric-scale, 1)); font-weight: bold; line-height: 1.35; will-change: transform, opacity; max-width: 92vw; overflow-wrap: anywhere; }
+  #k-nolyrics { display: none; flex-direction: column; gap: 12px; align-items: center; }
+  #k-nl-folder, #k-nl-artist { color: #aaa; font-size: clamp(16px, 2.6vh, 24px); }
+  #k-nl-title { font-size: calc(clamp(30px, 6vh, 58px) * var(--lyric-scale, 1)); font-weight: bold; line-height: 1.35; will-change: transform; max-width: 92vw; overflow-wrap: anywhere; }
+  .k-btn { position: absolute; top: 16px; z-index: 5; background: rgba(40,40,40,.75); transition: opacity .3s; }
+  #btn-page { left: 16px; font-size: 16px; padding: 10px 16px; }
+  .page-label { color: #888; font-size: 15px; font-weight: normal; }
+  #btn-template { right: 16px; }
+  #k-track-btns { position: absolute; bottom: 108px; left: 0; right: 0; display: flex; justify-content: center; gap: 28px; z-index: 5; transition: opacity .3s; }
+  #k-track-btns button { font-size: 26px; padding: 16px 38px; border-radius: 14px; background: rgba(40,40,40,.85); }
+  #k-sliders { position: absolute; bottom: 58px; left: 50%; transform: translateX(-50%); width: max(320px, min(940px, calc(100vw - 330px))); display: flex; align-items: center; gap: 36px; z-index: 5; }
+  @media (max-width: 760px) {
+    #k-sliders { gap: 16px; }
+    #k-lyric-size, #k-volume { font-size: 15px; gap: 6px; }
+    #k-lyric-size input[type=range], #k-volume input[type=range] { min-width: 30px; }
+    #lyric-size-pct, #vol-pct { min-width: 40px; font-size: 15px; }
+    #k-track-btns { gap: 16px; }
+    #k-track-btns button { font-size: 22px; padding: 12px 24px; }
+    #k-font-row { font-size: 14px; gap: 7px; }
+    #k-font-row select { font-size: 14px; padding: 7px 8px; }
+    #k-font-row button { font-size: 14px; padding: 8px 10px; }
+  }
+  #k-lyric-size, #k-volume { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 10px; transition: opacity .3s; font-size: 18px; color: #ddd; white-space: nowrap; }
+  #k-volume { font-size: 20px; }
+  #k-lyric-size input[type=range], #k-volume input[type=range] { flex: 1 1 auto; min-width: 60px; accent-color: #4ade80; height: 28px; cursor: pointer; }
+  #lyric-size-pct, #vol-pct { min-width: 48px; color: #ddd; font-size: 18px; }
+  #btn-fullscreen { position: absolute; right: 16px; bottom: 16px; z-index: 5; background: rgba(40,40,40,.85); font-size: 20px; padding: 14px 20px; border-radius: 12px; transition: opacity .3s; }
+  #toast { position: absolute; top: 84px; left: 50%; transform: translateX(-50%); background: rgba(30,30,30,.88); color: #fff; font-size: 24px; padding: 12px 26px; border-radius: 12px; z-index: 20; opacity: 0; pointer-events: none; transition: opacity .2s; white-space: nowrap; }
+  #k-paused-hint { position: absolute; bottom: 22px; left: 0; right: 0; text-align: center; color: #ccc; font-size: 18px; z-index: 5; transition: opacity .3s; pointer-events: none; }
+  #k-scrub { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 1.6vh; background: rgba(0,0,0,.55); z-index: 6; text-align: center; padding: 0 5vw; }
+  #k-scrub .scrub-line { color: #999; font-size: clamp(16px, 2.8vh, 26px); }
+  #k-scrub .scrub-line.focus { font-weight: bold; font-size: clamp(26px, 5vh, 48px); }
+  #scrub-time { color: #fff; font-size: 20px; margin-bottom: 2vh; }
+  .fade-out { opacity: 0 !important; pointer-events: none !important; }
+  @keyframes slideIn { from { transform: translateY(26px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+  .slide-in { animation: slideIn .3s ease; }
+
+  /* color picker */
+  #color-modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: none; align-items: center; justify-content: center; z-index: 50; }
+  #color-modal.show { display: flex; }
+  #color-box { background: #222; border-radius: 14px; padding: 24px; width: 380px; }
+  #color-box h3 { margin-bottom: 16px; }
+  #presets { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; }
+  .preset { width: 40px; height: 40px; border-radius: 50%; border: 3px solid transparent; padding: 0; }
+  .preset.sel { border-color: #fff; }
+  #color-box label { display: block; color: #bbb; margin: 12px 0 4px; font-size: 14px; }
+  #hue { width: 100%; accent-color: #888; }
+  #bright { width: 100%; }
+  #color-preview { width: 54px; height: 54px; border-radius: 50%; border: 3px solid #fff; margin: 14px auto 4px; }
+</style>
+</head>
+<body>
+
+<div id="welcome" class="page">
+  <h1>Space Kara DAP</h1>
+  <p>第一次使用，請先選擇存放音樂的資料夾<br>會自動掃描裡面所有常見音訊格式的音樂（包含子資料夾）</p>
+  <button id="btn-pick-first">選擇音樂資料夾</button>
+</div>
+
+<div id="browse" class="page">
+  <div id="browse-head">
+    <div id="browse-title"><img id="browse-logo" src="icon.png" alt="">Space Kara DAP <span class="page-label">FileSetting</span></div>
+    <div id="browse-tools">
+      <button id="btn-shuffle-all">🔀 全部歌曲隨機播放</button>
+      <button id="btn-reshuffle">重新洗牌</button>
+      <input id="search" type="text" placeholder="搜尋歌名 / 歌手 / 資料夾">
+      <button id="btn-change-folder">更換資料夾</button>
+    </div>
+  </div>
+  <div id="mini-bar">
+    <div id="mini-title"></div>
+    <button id="mini-play">⏸</button>
+    <button id="mini-next">⏭</button>
+  </div>
+  <div id="resume-card" title="繼續上次播放">
+    <div id="resume-main">
+      <div id="resume-label">⏯ 繼續播放</div>
+      <div id="resume-title"></div>
+      <div id="resume-sub"></div>
+    </div>
+    <button id="btn-resume-play">▶ 繼續</button>
+    <button id="btn-resume-clear" title="清除紀錄">✕</button>
+  </div>
+  <div id="path-bar"></div>
+  <div id="status"></div>
+  <div id="list"></div>
+</div>
+
+<div id="nowplaying" class="page">
+  <div id="np-head">
+    <div id="np-head-left"><button id="btn-back">← FileSetting</button><button id="btn-to-karaoke">→ SpaceKara</button></div>
+    <div class="page-label">SongInfo</div>
+    <div id="np-head-right"><button id="btn-folder-shuffle">資料夾順播</button></div>
+  </div>
+  <div id="np-body">
+    <div id="np-cover-wrap"><span id="np-cover-ph">♪</span><img id="np-cover" alt="專輯封面"></div>
+    <div id="np-folder"></div>
+    <div id="np-title"></div>
+    <div id="np-artist"></div>
+    <div id="np-lyric">無歌詞</div>
+  </div>
+  <div id="np-controls">
+    <div id="seek-row"><span id="time-cur">0:00</span><input id="seek" type="range" min="0" max="1000" value="0"><span id="time-dur">0:00</span></div>
+    <div id="np-buttons">
+      <button id="btn-prev">⏮</button>
+      <button id="btn-play">⏸</button>
+      <button id="btn-next">⏭</button>
+    </div>
+    <div id="assoc-row">
+      <span>檔案關聯</span>
+      <button id="btn-assoc-register">常見音訊格式關聯</button>
+      <button id="btn-assoc-unregister">取消關聯</button>
+      <span id="assoc-status"></span>
+      <button id="btn-clear-cache">清除快取</button><span id="cache-size"></span>
+    </div>
+    <div id="assoc-help"></div>
+  </div>
+</div>
+
+<div id="karaoke" class="page">
+  <canvas id="fx"></canvas>
+  <button id="btn-page" class="k-btn" title="SongInfo">🗎 SongInfo</button>
+  <button id="btn-template" class="k-btn">✨ 光暈</button>
+  <div id="k-lines">
+    <div id="k-nolyrics">
+      <div id="k-nl-folder"></div>
+      <div id="k-nl-title"></div>
+      <div id="k-nl-artist"></div>
+    </div>
+    <div id="k-prev"></div>
+    <div id="k-cur"></div>
+    <div id="k-next"></div>
+  </div>
+    <div id="k-font-row">
+      <span>歌詞字體</span>
+      <select id="font-select">
+        <option value="default">預設</option>
+        <option value="jhenghei">微軟正黑體</option>
+        <option value="yugothic">游ゴシック</option>
+        <option value="meiryo">メイリオ</option>
+        <option value="nototc">Noto Sans TC</option>
+        <option value="notojp">Noto Sans JP</option>
+        <option value="pingfang">蘋方（Mac）</option>
+        <option value="hiragino">ヒラギノ角ゴ（Mac）</option>
+        <option value="mincho">明朝體</option>
+        <option value="custom" id="font-custom-opt" hidden>自訂字型</option>
+      </select>
+      <button id="btn-pick-font">選擇字型檔…</button>
+      <button id="btn-font-default">回預設</button>
+      <button id="btn-lyrics-toggle">關閉歌詞</button>
+      <span id="font-status"></span>
+    <span>顏色</span><button id="color-circle" title="歌詞顏色" style="width:42px;height:42px;border-radius:50%;border:3px solid #fff;padding:0"></button>
+    </div>
+  <div id="k-track-btns">
+    <button id="btn-k-prev" title="上一首">⏮ 上一首</button>
+    <button id="btn-k-next" title="下一首">下一首 ⏭</button>
+  </div>
+  <div id="k-sliders">
+    <div id="k-lyric-size"><span>字體大小</span><input id="lyric-size-slider" type="range" min="100" max="150" step="5" value="100"><span id="lyric-size-pct">100%</span></div>
+    <div id="k-volume"><span id="vol-icon">🔊</span><span>音量</span><input id="vol-slider" type="range" min="0" max="100" value="100"><span id="vol-pct">100%</span></div>
+  </div>
+  <button id="btn-fullscreen" title="全螢幕">⛶ 全螢幕</button>
+  <div id="toast"></div>
+  <div id="k-paused-hint">⏸ 已暫停（空白鍵 / 點畫面繼續，←→ 前後5秒，↑↓ 音量，Enter 全螢幕）</div>
+  <div id="k-scrub"><div id="scrub-time"></div><div id="scrub-lines"></div></div>
+</div>
+
+<div id="color-modal">
+  <div id="color-box">
+    <h3>歌詞顏色</h3>
+    <div id="presets"></div>
+    <label>色相</label>
+    <input id="hue" type="range" min="0" max="360" value="140">
+    <label>明暗</label>
+    <input id="bright" type="range" min="25" max="85" value="65">
+    <div id="color-preview"></div>
+    <button id="color-close" style="width:100%;margin-top:14px">完成</button>
+  </div>
+</div>
+
+<audio id="audio" crossorigin="anonymous"></audio>
+<script src="fx-trigger.js"></script>
+<script src="lyrics-sources.js"></script>
+<script src="renderer.js"></script>
+</body>
+</html>
