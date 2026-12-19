@@ -13,8 +13,8 @@ android {
         applicationId 'com.joechen.musicplayer'
         minSdk 29
         targetSdk 35
-        versionCode 25
-        versionName '3.4'
+        versionCode 49
+        versionName '5.8'
     }
     signingConfigs {
         release {
@@ -32,7 +32,7 @@ android {
             signingConfig signingConfigs.release
         }
     }
-    lint { checkReleaseBuilds false }
+    lint { checkReleaseBuilds true }
     packaging {
         resources {
             excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*',

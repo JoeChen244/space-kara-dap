@@ -7,7 +7,14 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.content.pm.PackageManager
+import android.animation.ValueAnimator
 import android.graphics.Color
+import android.graphics.Rect
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextPaint
+import android.text.style.CharacterStyle
+import android.text.style.UpdateAppearance
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -18,6 +25,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.view.View
 import android.view.ViewGroup
 import android.util.TypedValue
@@ -129,6 +137,28 @@ class MainActivity : AppCompatActivity() {
      *  (wrong lyrics matched); karaoke shows the title screen. */
     private val lyricsOffIds = HashSet<Long>()
     private var effectTemplate = FxTemplate.GLOW
+    // v27 starlight motion-graphics text entrance
+    private var starAnimator: ValueAnimator? = null
+    private var dashAnimator: ValueAnimator? = null
+    // v39 dash: second text layer carrying the previous line
+    // through its extended +1.5 s fly-out while the new line
+    // already flies in on karaCurrent
+    private lateinit var karaDashGhost: TextView
+    private var dashGhostAnimator: ValueAnimator? = null
+    private var dashCruiseVel = 0.16f // v42 scale/sec floor
+    // v43: dash lyric text is half size (22sp vs 44sp).
+    // v46: dash title screen uses the full 44sp like other
+    // templates (half size scaled x2-2.5 broke wrapping and
+    // line spacing); only flying lyric lines stay 22sp.
+    private fun karaCurrentTextSize() =
+        if (effectTemplate == FxTemplate.DASH && !dashTitleMode) 22f else 44f
+    // v44: dash no-lyrics / lyrics-off shows the same three
+    // lines as other templates (folder / title / artist),
+    // breathing 1.0 -> 1.2 -> 1.0 (v46), instead of the
+    // single flying title. True while that title screen is
+    // up in dash; cleared when real lyric lines take over.
+    private var dashTitleMode = false
+    private var starTitleCounter = 0
     private var activityResumed = false
     private var karaScrubbing = false
     private var karaTouchDownY = 0f
@@ -189,7 +219,7 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         effectTemplate = prefs
             .getInt("kara_effect", FxTemplate.GLOW)
-            .coerceIn(FxTemplate.GLOW, FxTemplate.RIPPLE) // v12: OFF removed, migrate to GLOW
+            .coerceIn(FxTemplate.GLOW, FxTemplate.DASH) // v12: OFF removed; v38: dash
         karaColor = prefs.getInt("kara_color", Color.parseColor("#4ADE80"))
         folderShuffle = prefs.getBoolean("folder_shuffle", false)
         prefs.getStringSet("lyrics_off_ids", emptySet())
@@ -539,6 +569,10 @@ class MainActivity : AppCompatActivity() {
 
         // --- karaoke screen: lyrics only, big type, tap = pause/resume ---
         karaokeScreen = FrameLayout(this).apply {
+            // v37: text motion (scale/skew/slide) must not clip
+            // lyric ends at parent bounds
+            clipChildren = false
+            clipToPadding = false
             setBackgroundColor(bg)
             visibility = View.GONE
             isClickable = true
@@ -555,6 +589,8 @@ class MainActivity : AppCompatActivity() {
         }
         karaokeScreen.addView(karaEffectView)
         karaColumn = LinearLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             // generous bottom/right padding keeps lyric text centered in
@@ -566,28 +602,56 @@ class MainActivity : AppCompatActivity() {
         }
         karaPrev = text("", 26f, Color.parseColor("#5A6472")).apply {
             gravity = Gravity.CENTER
-            maxLines = 2
+            maxLines = 3
+            setPadding(dp(12), 0, dp(12), 0)
         }
         karaCurrent = text("", 44f, karaColor, true).apply {
             gravity = Gravity.CENTER
-            setPadding(0, dp(20), 0, dp(20))
-            // long lines auto-shrink to fit width, never clip L/R
-            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
-                this, 20, 44, 2, TypedValue.COMPLEX_UNIT_SP
-            )
+            // v37: NO auto-shrink (user decision). AutoSize state
+            // persisted across lines/tracks, so short lines and
+            // whole next songs rendered small. Fixed 44sp; long
+            // lines wrap instead. Horizontal padding + unclipped
+            // parents keep motion variants from cutting text ends.
+            maxLines = 4
+            setPadding(dp(12), dp(20), dp(12), dp(20))
         }
         karaNext = text("", 30f, sub).apply {
             gravity = Gravity.CENTER
-            maxLines = 2
+            maxLines = 3
+            setPadding(dp(12), 0, dp(12), 0)
         }
         karaColumn.addView(karaPrev)
         karaColumn.addView(karaCurrent)
         karaColumn.addView(karaNext)
         karaokeScreen.addView(karaColumn)
+        // v39: dash ghost layer (previous line flying out),
+        // positioned over karaCurrent when a line change starts
+        karaDashGhost = text("", 22f, karaColor, true).apply {
+            gravity = Gravity.CENTER
+            maxLines = 4
+            setPadding(dp(12), dp(20), dp(12), dp(20))
+            visibility = View.GONE
+            // v43: fixed geometry identical to karaCurrent in
+            // dash (full width x 168dp, centered). Never copy
+            // karaCurrent's bounds at handoff: its height used
+            // to depend on wrapped line count, so the ghost's
+            // center/pivot jumped vertically near each line end.
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(168), Gravity.CENTER
+            ).apply {
+                // match karaColumn's 28dp side padding so the
+                // ghost wraps at exactly the same width
+                leftMargin = dp(28); rightMargin = dp(28)
+            }
+        }
+        karaokeScreen.addView(karaDashGhost)
         // scrub list: 7 rows shown only while drag-scrubbing lyrics,
         // center row = focused line; bottom padding keeps rows clear of
         // the bottom-right camera obstruction
         karaScrubList = LinearLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(28), dp(28), dp(28), dp(72))
@@ -601,7 +665,7 @@ class MainActivity : AppCompatActivity() {
             text("", if (center) 36f else 24f,
                 if (center) karaColor else sub, center).apply {
                 gravity = Gravity.CENTER
-                maxLines = 2
+                maxLines = 3
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(72)
                 )
@@ -814,6 +878,8 @@ class MainActivity : AppCompatActivity() {
         val tf = karaTypeface ?: Typeface.DEFAULT
         karaPrev.setTypeface(tf, Typeface.NORMAL)
         karaCurrent.setTypeface(tf, Typeface.BOLD)
+        if (::karaDashGhost.isInitialized)
+            karaDashGhost.setTypeface(tf, Typeface.BOLD)
         karaNext.setTypeface(tf, Typeface.NORMAL)
         karaScrubTime.setTypeface(tf, Typeface.BOLD)
         karaScrubRows.forEachIndexed { i, row ->
@@ -1005,6 +1071,8 @@ class MainActivity : AppCompatActivity() {
         updateMiniBarColor()
         npLyric.setTextColor(karaColor)
         karaCurrent.setTextColor(karaColor)
+        if (::karaDashGhost.isInitialized)
+            karaDashGhost.setTextColor(karaColor)
         karaHoldRing.ringColor = karaColor
         karaScrubTime.setTextColor(karaColor)
         karaScrubRows.getOrNull(3)?.setTextColor(karaColor)
@@ -1189,13 +1257,35 @@ class MainActivity : AppCompatActivity() {
         // folder name (small, same style as artist) above the title
         val folderName = song?.folder?.trim('/')?.substringAfterLast('/')
             ?.takeIf { it.isNotBlank() } ?: ""
+        // v46: dash title screen = exactly the other
+        // templates' three lines (folder/artist 30sp, title
+        // 44sp, same padding/line spacing as glow), laid out
+        // at natural size so long titles wrap normally;
+        // breathing only scales 1.0 -> 1.2 -> 1.0.
+        dashTitleMode = effectTemplate == FxTemplate.DASH
         karaPrev.textSize = 30f
+        karaCurrent.textSize = karaCurrentTextSize()
+        karaNext.textSize = 30f
         karaPrev.text = folderName
         karaCurrent.text = title
         karaNext.text =
             if (artist.isNotBlank() && artist != "<unknown>") artist else ""
         karaCurrentIndex = -1
         karaDisplayedIndex = Int.MIN_VALUE
+        // v27: no-lyrics title gets the same motion-graphics
+        // entrance, variant advancing per title shown
+        applyDashVisibility()
+        if (effectTemplate == FxTemplate.STARLIGHT &&
+            karaokeScreen.visibility == View.VISIBLE
+        ) animateStarEntrance(starTitleCounter++, 1950L) // v28: 3x slower
+        else if (dashTitleMode &&
+            karaokeScreen.visibility == View.VISIBLE
+        ) {
+            // breathing loop while playing; paused stays settled
+            // at 1.0 and updateEffectsActive restarts it on play
+            if (controller?.isPlaying == true) startDashTitleBreathing()
+            else resetStarTextMotion()
+        }
     }
 
     // ---------- v21: per-song lyrics on/off ----------
@@ -1223,6 +1313,7 @@ class MainActivity : AppCompatActivity() {
         karaColumn.animate().cancel()
         karaColumn.alpha = 1f
         karaColumn.translationY = 0f
+        resetStarTextMotion()
         if (lyricsOffForCurrent()) {
             npLyric.text = "歌詞已關閉"
             showKaraokeTitleArtist()
@@ -1270,7 +1361,7 @@ class MainActivity : AppCompatActivity() {
         // Tapping to pause brings them back.
         val showChrome =
             karaokeScreen.visibility == View.VISIBLE && !playing
-        for (btn in listOf(karaExitBtn, karaEffectBtn, karaLyricsBtn, karaFontBtn, colorCircleBtn)) {
+        for (btn in listOf<View>(karaExitBtn, karaEffectBtn, karaLyricsBtn, karaFontBtn, colorCircleBtn)) {
             btn.animate().cancel()
             if (showChrome) {
                 btn.visibility = View.VISIBLE
@@ -1294,6 +1385,8 @@ class MainActivity : AppCompatActivity() {
         effectTemplate = when (effectTemplate) {
             FxTemplate.GLOW -> FxTemplate.SPECTRUM
             FxTemplate.SPECTRUM -> FxTemplate.RIPPLE
+            FxTemplate.RIPPLE -> FxTemplate.STARLIGHT
+            FxTemplate.STARLIGHT -> FxTemplate.DASH
             else -> FxTemplate.GLOW // v12: no OFF in the cycle
         }
         getSharedPreferences("settings", MODE_PRIVATE).edit()
@@ -1306,12 +1399,500 @@ class MainActivity : AppCompatActivity() {
         karaColumn.animate().cancel()
         karaColumn.alpha = 1f
         karaColumn.translationY = 0f
-        refreshLyricDisplay()
+        resetStarTextMotion()
+        // v44: refreshLyricDisplay no-ops on the title screen,
+        // so rebuild it explicitly (three lines / breathing
+        // when switching into dash, plain title otherwise)
+        if (lyricLines.isEmpty() || lyricsOffForCurrent())
+            showKaraokeTitleArtist()
+        else refreshLyricDisplay()
         requestRecordPermissionIfNeeded()
         updateEffectsActive()
         Toast.makeText(
             this, "動態效果：${FxTemplate.NAMES[effectTemplate]}", Toast.LENGTH_SHORT
         ).show()
+    }
+
+    // ---------- v27 starlight motion-graphics text ----------
+
+    /** Per-character rise+fade span for the stagger variant. */
+    private class RiseSpan : CharacterStyle(), UpdateAppearance {
+        var dy: Int = 0
+        var alpha: Int = 255
+        override fun updateDrawState(tp: TextPaint) {
+            tp.alpha = alpha
+            tp.baselineShift = dy
+        }
+    }
+
+    /** Cancel any entrance and restore the settled text state.
+     *  [keepGhost] preserves the dash fly-out layer (used when a
+     *  new dash line starts while the old one is still exiting). */
+    private fun resetStarTextMotion(keepGhost: Boolean = false) {
+        starAnimator?.cancel()
+        starAnimator = null
+        dashAnimator?.cancel()
+        dashAnimator = null
+        if (!keepGhost) {
+            dashGhostAnimator?.cancel()
+            dashGhostAnimator = null
+            if (::karaDashGhost.isInitialized) {
+                karaDashGhost.visibility = View.GONE
+                karaDashGhost.alpha = 0f
+                karaDashGhost.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                karaDashGhost.setTextColor(karaColor)
+            }
+        }
+        // v46: dash title breathing scales the whole column
+        // 1.0 -> 1.2; settling returns it to 1.0 (natural
+        // size, same as other templates) around its center
+        if (::karaColumn.isInitialized) {
+            karaColumn.scaleX = 1f; karaColumn.scaleY = 1f
+        }
+        if (!::karaCurrent.isInitialized) return
+        karaCurrent.alpha = 1f
+        karaCurrent.textSize = karaCurrentTextSize()
+        karaCurrent.scaleX = 1f; karaCurrent.scaleY = 1f
+        karaCurrent.translationX = 0f; karaCurrent.translationY = 0f
+        karaCurrent.rotation = 0f; karaCurrent.rotationY = 0f
+        karaCurrent.letterSpacing = 0f
+        karaCurrent.setTextColor(karaColor)
+        karaCurrent.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        karaCurrent.paint.textSkewX = 0f
+        karaCurrent.clipBounds = null
+        // strip stagger spans back to plain text
+        val t = karaCurrent.text
+        if (t is Spanned) karaCurrent.text = t.toString()
+        karaCurrent.invalidate()
+        if (::karaPrev.isInitialized) {
+            karaPrev.alpha = 1f; karaPrev.translationY = 0f
+        }
+        if (::karaNext.isInitialized) {
+            karaNext.alpha = 1f; karaNext.translationY = 0f
+        }
+    }
+
+    /** v38 dash: only current line; prev/next keep layout space.
+     *  v41: dash text must fly out around the exact screen
+     *  center. The normal column biases up (bottom padding 72
+     *  for the camera corner, prev/next heights differ), so in
+     *  dash use symmetric padding and equal invisible prev/next
+     *  heights: karaCurrent's center == screen center. */
+    private fun applyDashVisibility() {
+        if (!::karaPrev.isInitialized) return
+        val dash = effectTemplate == FxTemplate.DASH
+        // v44: dash lyrics = current line only, but the dash
+        // title screen (no lyrics / lyrics off) shows all
+        // three lines like the other templates
+        val dashTitle = dash && dashTitleMode
+        val vis = if (dash && !dashTitle) View.INVISIBLE else View.VISIBLE
+        karaPrev.visibility = vis
+        karaNext.visibility = vis
+        if (::karaColumn.isInitialized) {
+            // v47: dash title uses EXACTLY the glow/other
+            // templates' column padding (28/28/28/72). The
+            // v46 wider 80dp side padding narrowed the wrap
+            // width (folder wrapped to 2 lines, title to 3)
+            // and symmetric 28/28 shifted the group center
+            // down vs glow. At the 1.2 breathing peak lines
+            // may slightly overflow, same as natural scaling.
+            if (dash && !dashTitle)
+                karaColumn.setPadding(dp(28), dp(28), dp(28), dp(28))
+            else karaColumn.setPadding(dp(28), dp(28), dp(28), dp(72))
+        }
+        for (v in listOf(karaPrev, karaNext)) {
+            val lp = v.layoutParams as? LinearLayout.LayoutParams
+                ?: LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT)
+            // v47: title mode = wrap-content width AND height,
+            // identical to glow/other templates (v46 forced
+            // MATCH_PARENT width, changing wrap points).
+            // Only dash-with-lyrics keeps equal 64dp heights.
+            val h = if (dash && !dashTitle) dp(64)
+                else ViewGroup.LayoutParams.WRAP_CONTENT
+            val w = ViewGroup.LayoutParams.WRAP_CONTENT
+            if (lp.height != h || lp.width != w) {
+                lp.height = h; lp.width = w
+                v.layoutParams = lp
+            }
+        }
+        // v43: karaCurrent gets a FIXED height in dash. Root
+        // cause of the upward jitter near each line end: its
+        // wrap-content height changed with the wrapped line
+        // count (1 vs 2 rows), and the ghost copied those
+        // bounds before layout, so center Y and scale pivot
+        // shifted in one frame at handoff. Fixed 168dp (fits
+        // 4 rows at 22sp + padding) keeps center/pivot
+        // identical for every line and for the ghost.
+        val clp = karaCurrent.layoutParams as? LinearLayout.LayoutParams
+            ?: LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+        // v47: dash title current line also wrap-content
+        // width like glow; only dash-with-lyrics is full width
+        val cw = if (dash && !dashTitle)
+            ViewGroup.LayoutParams.MATCH_PARENT
+            else ViewGroup.LayoutParams.WRAP_CONTENT
+        val ch = if (dash && !dashTitle) dp(168)
+            else ViewGroup.LayoutParams.WRAP_CONTENT
+        if (clp.width != cw || clp.height != ch) {
+            clp.width = cw; clp.height = ch
+            karaCurrent.layoutParams = clp
+        }
+        centerDashPivots()
+    }
+
+    /** v41: scale pivot = exact center of the text view (which
+     *  applyDashVisibility centers on screen); no vertical drift
+     *  during dash flight, so fly-out stays centered. */
+    private fun centerDashPivots() {
+        if (::karaCurrent.isInitialized && karaCurrent.width > 0) {
+            karaCurrent.pivotX = karaCurrent.width / 2f
+            karaCurrent.pivotY = karaCurrent.height / 2f
+        }
+        if (::karaDashGhost.isInitialized && karaDashGhost.width > 0) {
+            karaDashGhost.pivotX = karaDashGhost.width / 2f
+            karaDashGhost.pivotY = karaDashGhost.height / 2f
+        }
+    }
+
+    /**
+     * v44 dash title screen (no lyrics / lyrics off): the
+     * three lines breathe as one group around the same
+     * center as glow — scale 1.0 -> 1.2 -> 1.0, looping
+     * (v46: natural-size layout like glow, gentle scale).
+     * Cosine easing gives smooth ease-in-out at
+     * both ends (velocity zero at 1.0 and at 1.2, no snap
+     * at the loop
+     * point); one full cycle is 7 s (3.5 s up, 3.5 s down).
+     * The column fills the screen with the glow padding
+     * (28/28/28/72) and centered gravity; the pivot sits at
+     * the group's center (22dp above screen center) so the
+     * group never drifts while scaling.
+     * Stored in dashAnimator so every existing cancel path
+     * (line change, template switch, pause, hide) stops it.
+     */
+    private fun startDashTitleBreathing() {
+        if (!::karaColumn.isInitialized) return
+        dashAnimator?.cancel()
+        dashGhostAnimator?.cancel()
+        dashGhostAnimator = null
+        if (::karaDashGhost.isInitialized) {
+            karaDashGhost.visibility = View.GONE
+            karaDashGhost.alpha = 0f
+        }
+        karaCurrent.alpha = 1f
+        karaCurrent.scaleX = 1f; karaCurrent.scaleY = 1f
+        karaCurrent.translationX = 0f; karaCurrent.translationY = 0f
+        karaPrev.alpha = 1f; karaPrev.translationY = 0f
+        karaNext.alpha = 1f; karaNext.translationY = 0f
+        karaColumn.alpha = 1f
+        karaColumn.translationY = 0f
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 7000L // full 1.0 -> 1.2 -> 1.0 cycle
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.RESTART
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { va ->
+                if (karaColumn.width > 0) {
+                    // v47: pivot = the three-line group's center
+                    // under glow padding (28 top / 72 bottom),
+                    // i.e. 22dp above screen center, so breathing
+                    // scales around the same center glow uses
+                    // instead of drifting the group up/down.
+                    karaColumn.pivotX = karaColumn.width / 2f
+                    karaColumn.pivotY = karaColumn.height / 2f - dp(22)
+                }
+                val phase = va.animatedValue as Float
+                val e = 0.5f - 0.5f *
+                    kotlin.math.cos(phase * 2.0 * Math.PI).toFloat()
+                val sc = 1f + 0.2f * e
+                karaColumn.scaleX = sc; karaColumn.scaleY = sc
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationCancel(a: android.animation.Animator) {
+                    if (dashAnimator === this@apply) dashAnimator = null
+                }
+            })
+        }
+        dashAnimator = anim
+        anim.start()
+    }
+
+    /**
+     * v39 dash: hand the outgoing line to the ghost layer, which
+     * keeps flying out for the extended +1.5 s (scale -> ~2.9,
+     * fade to 0) while the new line flies in on karaCurrent.
+     * Call BEFORE applyTexts() replaces karaCurrent's text.
+     */
+    private fun startDashGhost() {
+        if (!::karaDashGhost.isInitialized) return
+        val oldText = karaCurrent.text?.toString() ?: ""
+        if (oldText.isBlank() || oldText == "♪" ||
+            karaCurrent.alpha <= 0.05f
+        ) return
+        dashGhostAnimator?.cancel()
+        karaDashGhost.text = oldText
+        karaDashGhost.textSize = 22f
+        karaDashGhost.setTextColor(karaColor)
+        // v43: ghost geometry is fixed at creation (same as
+        // karaCurrent in dash); do not copy current bounds.
+        val fromScale = karaCurrent.scaleX.coerceAtLeast(0.3f)
+        val fromAlpha = karaCurrent.alpha
+        val fromTy = 0f // v41: centered fly-out, no up-drift
+        karaDashGhost.scaleX = fromScale; karaDashGhost.scaleY = fromScale
+        karaDashGhost.alpha = fromAlpha
+        karaDashGhost.translationY = fromTy
+        karaDashGhost.visibility = View.VISIBLE
+        centerDashPivots()
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1500L // extended end: +1.5 s past the boundary
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { va ->
+                centerDashPivots()
+                val f = va.animatedValue as Float
+                // v42: accelerating exit whose start velocity
+                // matches the cruise velocity (no slow-down)
+                val delta = (2.9f - fromScale).coerceAtLeast(0.2f)
+                val p = (dashCruiseVel * 1.5f / delta)
+                    .coerceIn(0.15f, 0.65f)
+                val e = p * f + (1f - p) * f * f * f
+                val sc = fromScale + (2.9f - fromScale) * e
+                karaDashGhost.scaleX = sc; karaDashGhost.scaleY = sc
+                karaDashGhost.alpha =
+                    fromAlpha * (1f - Math.pow(f.toDouble(), 1.4).toFloat())
+                karaDashGhost.translationY = 0f // v41: stay centered
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: android.animation.Animator) {
+                    if (dashGhostAnimator === this@apply) {
+                        dashGhostAnimator = null
+                        karaDashGhost.visibility = View.GONE
+                        karaDashGhost.alpha = 0f
+                    }
+                }
+                override fun onAnimationCancel(a: android.animation.Animator) {
+                    if (dashGhostAnimator === this@apply) {
+                        dashGhostAnimator = null
+                        karaDashGhost.visibility = View.GONE
+                        karaDashGhost.alpha = 0f
+                    }
+                }
+            })
+        }
+        dashGhostAnimator = anim
+        anim.start()
+    }
+
+    /**
+     * v39 dash line timeline: the text NEVER stops. Continuous
+     * flight from far (scale .3) through readable size and out
+     * past the screen (scale ~2.9), with the end extended
+     * +1.5 s beyond the nominal next-line boundary — at the
+     * boundary the line is handed to the ghost layer (see
+     * startDashGhost) so old and new lines cross in flight.
+     * Phases (velocity > 0 throughout, no hold plateau):
+     * entrance fade-in (<=1.5 s) scale .3->1, cruise push-in
+     * scale 1->1.35 until the boundary, exit scale 1.35->2.9
+     * + fade-out over the extended 1.5 s.
+     * gapMs<=0 (last line / unknown gap): fly in, then a very
+     * slow continuous push-in (still never fully stops).
+     * v44: the no-lyrics title no longer uses this; it
+     * breathes three lines via startDashTitleBreathing().
+     */
+    private fun animateDashLine(gapMs: Long) {
+        resetStarTextMotion(keepGhost = true)
+        applyDashVisibility()
+        val fadeIn = if (gapMs <= 0) 1500f
+            else minOf(1500f, gapMs / 2f)
+        val total = if (gapMs <= 0) 13500L else gapMs + 1500L
+        // v42: cruise velocity has a floor of 0.16 scale/sec
+        // (was 0.35 spread over the whole gap: on a 6 s line
+        // only ~0.08/s after a fast entrance, which read as a
+        // pause). Long lines simply grow larger before exit.
+        val spanSec = ((gapMs - fadeIn) / 1000f).coerceAtLeast(0.1f)
+        val cruiseVel = if (gapMs <= 0) 0.05f else
+            maxOf(0.16f, 0.35f / spanSec)
+                .coerceAtMost(1.4f / spanSec)
+        dashCruiseVel = cruiseVel
+        val cruiseEnd = 1f + cruiseVel * spanSec
+        // Entrance cubic whose end derivative equals cruiseVel,
+        // so velocity is continuous entrance -> cruise -> exit
+        // and never approaches zero mid-line.
+        val k = cruiseVel * (fadeIn / 1000f) / 0.7f // e'(1)
+        val eB = -0.6f - k
+        val eC = k - 0.2f
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = total
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { va ->
+                centerDashPivots()
+                val elapsed = (va.animatedValue as Float) * total
+                when {
+                    elapsed < fadeIn -> {
+                        val f = elapsed / fadeIn
+                        val e = 1.8f * f + eB * f * f + eC * f * f * f
+                        val sc = 0.3f + 0.7f * e
+                        karaCurrent.scaleX = sc; karaCurrent.scaleY = sc
+                        karaCurrent.alpha = f
+                        karaCurrent.translationY = 0f
+                    }
+                    gapMs <= 0 -> {
+                        // title: steady push-in at 0.05/s
+                        val sc = 1f + cruiseVel *
+                            ((elapsed - fadeIn) / 1000f)
+                        karaCurrent.scaleX = sc; karaCurrent.scaleY = sc
+                        karaCurrent.alpha = 1f
+                        karaCurrent.translationY = 0f
+                    }
+                    elapsed < gapMs -> {
+                        // cruise: constant velocity, never pauses
+                        val sc = 1f + cruiseVel *
+                            ((elapsed - fadeIn) / 1000f)
+                        karaCurrent.scaleX = sc; karaCurrent.scaleY = sc
+                        karaCurrent.alpha = 1f
+                        karaCurrent.translationY = 0f
+                    }
+                    else -> {
+                        val f = ((elapsed - gapMs) / 1500f)
+                            .coerceIn(0f, 1f)
+                        val delta = (2.9f - cruiseEnd)
+                            .coerceAtLeast(0.2f)
+                        val p = (cruiseVel * 1.5f / delta)
+                            .coerceIn(0.15f, 0.65f)
+                        val e = p * f + (1f - p) * f * f * f
+                        val sc = cruiseEnd + delta * e
+                        karaCurrent.scaleX = sc; karaCurrent.scaleY = sc
+                        karaCurrent.alpha =
+                            1f - Math.pow(f.toDouble(), 1.4).toFloat()
+                        karaCurrent.translationY = 0f
+                    }
+                }
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: android.animation.Animator) {
+                    if (dashAnimator === this@apply) {
+                        dashAnimator = null
+                        if (gapMs <= 0) resetStarTextMotion()
+                    }
+                }
+                override fun onAnimationCancel(a: android.animation.Animator) {
+                    if (dashAnimator === this@apply) dashAnimator = null
+                }
+            })
+        }
+        dashAnimator = anim
+        anim.start()
+    }
+
+    /**
+     * Motion-graphics entrance for the current line. Six variants
+     * cycle deterministically by [seed] (line index), so consecutive
+     * lines feel like alternating templates:
+     * 0 slide + mask reveal, 1 scale pop overshoot,
+     * 2 letter-spacing expand, 3 per-char stagger rise,
+     * 4 skew slide, 5 drop + rotation settle.
+     * Prev/next stay faint and drift in slightly delayed.
+     */
+    private fun animateStarEntrance(seed: Int, durationMs: Long) {
+        resetStarTextMotion()
+        val variant = ((seed % 6) + 6) % 6
+        val plain = karaCurrent.text.toString()
+        var spans: List<RiseSpan>? = null
+        if (variant == 3 && plain.length in 2..40) {
+            val ss = SpannableString(plain)
+            val list = ArrayList<RiseSpan>()
+            for (i in plain.indices) {
+                val sp = RiseSpan().apply { alpha = 0; dy = dp(26) }
+                ss.setSpan(sp, i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                list.add(sp)
+            }
+            spans = list
+            karaCurrent.text = ss
+        }
+        karaPrev.alpha = 0.25f; karaPrev.translationY = dp(10).toFloat()
+        karaNext.alpha = 0.25f; karaNext.translationY = dp(10).toFloat()
+        val w = karaCurrent.width
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = DecelerateInterpolator(1.6f)
+            addUpdateListener { va ->
+                val f = va.animatedValue as Float
+                // prev/next: delayed faint drift-in (never full alpha
+                // jump; their base colors are already dim)
+                val pf = ((f - 0.25f) / 0.75f).coerceIn(0f, 1f)
+                karaPrev.alpha = 0.25f + 0.75f * pf
+                karaNext.alpha = 0.25f + 0.75f * pf
+                karaPrev.translationY = dp(10) * (1f - pf)
+                karaNext.translationY = dp(10) * (1f - pf)
+                when (variant) {
+                    0 -> { // slide + mask reveal L->R
+                        karaCurrent.alpha = 1f
+                        karaCurrent.translationX = -dp(46) * (1f - f)
+                        if (w > 0) karaCurrent.clipBounds =
+                            Rect(0, 0, (w * (0.08f + 0.92f * f)).toInt(),
+                                karaCurrent.height)
+                    }
+                    1 -> { // scale pop with overshoot
+                        val o = OvershootInterpolator(2.4f)
+                            .getInterpolation(f)
+                        val sc = 0.68f + 0.32f * o
+                        karaCurrent.scaleX = sc; karaCurrent.scaleY = sc
+                        karaCurrent.alpha = (f * 2.2f).coerceAtMost(1f)
+                    }
+                    2 -> { // letter-spacing expand -> settle
+                        karaCurrent.letterSpacing = 0.42f * (1f - f)
+                        karaCurrent.alpha = (f * 1.8f).coerceAtMost(1f)
+                        karaCurrent.translationY = dp(14) * (1f - f)
+                    }
+                    3 -> { // per-char stagger rise
+                        karaCurrent.alpha = 1f
+                        val sp = spans
+                        if (sp != null) {
+                            val n = sp.size
+                            for (i in sp.indices) {
+                                val cf = ((f * (n + 4) - i) / 4f)
+                                    .coerceIn(0f, 1f)
+                                val e = 1f - (1f - cf) * (1f - cf)
+                                sp[i].alpha = (255 * e).toInt()
+                                sp[i].dy = (dp(26) * (1f - e)).toInt()
+                            }
+                            karaCurrent.invalidate()
+                        } else {
+                            karaCurrent.alpha = f
+                            karaCurrent.translationY = dp(20) * (1f - f)
+                        }
+                    }
+                    4 -> { // skew slide
+                        karaCurrent.paint.textSkewX = -0.38f * (1f - f)
+                        karaCurrent.translationX = dp(72) * (1f - f)
+                        karaCurrent.alpha = (f * 2f).coerceAtMost(1f)
+                        karaCurrent.invalidate()
+                    }
+                    else -> { // drop + rotation settle
+                        val o = OvershootInterpolator(1.8f)
+                            .getInterpolation(f)
+                        karaCurrent.translationY = -dp(54) * (1f - o)
+                        karaCurrent.rotation = -3.2f * (1f - o)
+                        karaCurrent.alpha = (f * 2.2f).coerceAtMost(1f)
+                    }
+                }
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: android.animation.Animator) {
+                    // settle to exact final state (also strips spans)
+                    if (starAnimator === this@apply) resetStarTextMotion()
+                }
+                override fun onAnimationCancel(a: android.animation.Animator) {
+                    if (starAnimator === this@apply) {
+                        starAnimator = null
+                    }
+                }
+            })
+        }
+        starAnimator = anim
+        anim.start()
     }
 
     /**
@@ -1338,11 +1919,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateEffectsActive() {
-        val active = hasRecordPermission() &&
-            ::karaokeScreen.isInitialized &&
+        val karaokePlaying = ::karaokeScreen.isInitialized &&
             karaokeScreen.visibility == View.VISIBLE &&
             activityResumed &&
             controller?.isPlaying == true
+        val active = hasRecordPermission() && karaokePlaying
         AmplitudeBus.mode = effectTemplate
         AmplitudeBus.active = active
         handler.removeCallbacks(effectRunnable)
@@ -1350,20 +1931,56 @@ class MainActivity : AppCompatActivity() {
             handler.post(effectRunnable)
         } else if (::karaEffectView.isInitialized) {
             karaEffectView.clear()
+            if (::karaCurrent.isInitialized)
+                karaCurrent.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            resetStarTextMotion()
             karaCurrent.scaleX = 1f
             karaCurrent.scaleY = 1f
             karaCurrent.translationX = 0f
             karaCurrent.translationY = 0f
             karaCurrent.rotation = 0f
         }
+        // v44: dash title breathing is plain text motion, no
+        // mic needed: run it whenever karaoke is up and
+        // playing (pause settles at 2.0 via the reset above,
+        // play resumes the loop here)
+        if (dashTitleMode && karaokePlaying &&
+            dashAnimator?.isRunning != true
+        ) startDashTitleBreathing()
     }
 
     private val effectRunnable = object : Runnable {
         override fun run() {
             if (!AmplitudeBus.active) return
+            effectFrame()
+            handler.postDelayed(this, 33) // ~30 fps
+        }
+
+        private fun effectFrame() {
+            if (effectTemplate == FxTemplate.STARLIGHT) {
+                // v32: lyric text bounds for sparkles around the
+                // line. karaColumn and the effect view both fill
+                // the karaoke screen at 0,0, so karaCurrent's
+                // left/top are already in effect-view coords;
+                // text is centered, so inset by measured width.
+                val tw = karaCurrent.paint.measureText(
+                    karaCurrent.text?.toString() ?: "")
+                    .coerceAtMost(karaCurrent.width.toFloat())
+                val cx = karaCurrent.left + karaCurrent.width / 2f +
+                    karaCurrent.translationX
+                val top = karaCurrent.top + karaCurrent.paddingTop +
+                    karaCurrent.translationY
+                val bottom = karaCurrent.bottom - karaCurrent.paddingBottom +
+                    karaCurrent.translationY
+                karaEffectView.lyricBounds = android.graphics.RectF(
+                    cx - tw / 2f, top, cx + tw / 2f, bottom)
+            }
             karaEffectView.tick()
             val a = karaEffectView.smoothedAmp
             val t = System.currentTimeMillis() / 1000.0
+            if (effectTemplate != FxTemplate.STARLIGHT &&
+                effectTemplate != FxTemplate.DASH)
+                karaCurrent.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
             when (effectTemplate) {
                 FxTemplate.GLOW -> {
                     // v11: gentle swaying only — slow smooth side-to-
@@ -1384,7 +2001,7 @@ class MainActivity : AppCompatActivity() {
                     // v12: ripple text back to the previous lively
                     // jitter + scale pulse (distinct from glow's
                     // gentle sway). Fast small vibration following
-                    // amplitude; auto-shrink keeps long lines unclipped.
+                    // amplitude; fixed size, long lines wrap (v37).
                     // v14: jitter offsets halved per user (scale pulse
                     // unchanged).
                     val s = 1f + 0.09f * a
@@ -1398,6 +2015,66 @@ class MainActivity : AppCompatActivity() {
                     karaCurrent.rotation =
                         (kotlin.math.sin(t * 23.0) * 0.4 * a).toFloat()
                 }
+                FxTemplate.STARLIGHT -> {
+                    // v32 lyric glow: subtle edge halo only
+                    // (v30's was far too strong) — small radius,
+                    // low alpha, slight loudness scaling. The
+                    // sparkle glints around the line (effect view)
+                    // carry the loud-part excitement instead.
+                    val gl = karaEffectView.starLevelValue
+                    if (gl <= 0.01f) {
+                        karaCurrent.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                    } else {
+                        val alpha = (28 + 72 * gl).toInt().coerceIn(0, 255)
+                        val glowColor = Color.argb(alpha, Color.red(karaColor),
+                            Color.green(karaColor), Color.blue(karaColor))
+                        karaCurrent.setShadowLayer(dp(2) + dp(5) * gl, 0f, 0f, glowColor)
+                    }
+                    // entrance animator owns the transform while it
+                    // runs; afterwards only a barely-there float
+                    if (starAnimator?.isRunning != true) {
+                        karaCurrent.scaleX = 1f
+                        karaCurrent.scaleY = 1f
+                        karaCurrent.translationX = 0f
+                        karaCurrent.translationY =
+                            (kotlin.math.sin(t * 0.8) * dp(2)).toFloat()
+                        karaCurrent.rotation = 0f
+                    }
+                }
+                FxTemplate.DASH -> {
+                    // dashAnimator owns scale/alpha/translationY
+                    karaCurrent.translationX = 0f
+                    karaCurrent.rotation = 0f
+                    // v39 overall glow: louder = text (and ghost)
+                    // more dazzling — wider/brighter halo and a
+                    // white-hot core color at high level
+                    val dl = karaEffectView.dashLevelValue
+                    fun mixWhite(c: Int, f: Float) =
+                        (c + (255 - c) * f).toInt().coerceIn(0, 255)
+                    val wf = dl * 0.50f
+                    val hot = Color.rgb(
+                        mixWhite(Color.red(karaColor), wf),
+                        mixWhite(Color.green(karaColor), wf),
+                        mixWhite(Color.blue(karaColor), wf))
+                    val glowAlpha = (60 + 195 * dl).toInt().coerceIn(0, 255)
+                    val glowColor = Color.argb(glowAlpha,
+                        mixWhite(Color.red(karaColor), dl * 0.35f),
+                        mixWhite(Color.green(karaColor), dl * 0.35f),
+                        mixWhite(Color.blue(karaColor), dl * 0.35f))
+                    val radius = dp(3) + dp(27) * dl
+                    karaCurrent.setTextColor(hot)
+                    karaCurrent.setShadowLayer(radius, 0f, 0f, glowColor)
+                    if (::karaDashGhost.isInitialized &&
+                        karaDashGhost.visibility == View.VISIBLE) {
+                        karaDashGhost.setTextColor(hot)
+                        karaDashGhost.setShadowLayer(radius, 0f, 0f, glowColor)
+                    }
+                    if (dashAnimator?.isRunning != true &&
+                        karaCurrent.alpha > 0.05f) {
+                        karaCurrent.scaleX = 1f; karaCurrent.scaleY = 1f
+                        karaCurrent.translationY = 0f
+                    }
+                }
                 else -> {
                     karaCurrent.scaleX = 1f
                     karaCurrent.scaleY = 1f
@@ -1406,7 +2083,6 @@ class MainActivity : AppCompatActivity() {
                     karaCurrent.rotation = 0f
                 }
             }
-            handler.postDelayed(this, 33) // ~30 fps
         }
     }
 
@@ -1488,6 +2164,8 @@ class MainActivity : AppCompatActivity() {
                     cancelKaraHold()
                     karaColumn.animate().cancel()
                     karaColumn.visibility = View.GONE
+                    if (::karaDashGhost.isInitialized)
+                        karaDashGhost.visibility = View.GONE
                     karaScrubList.visibility = View.VISIBLE
                     karaScrubTime.visibility = View.VISIBLE
                 }
@@ -1518,9 +2196,15 @@ class MainActivity : AppCompatActivity() {
                         if (c != null) {
                             val dur = if (c.duration > 0) c.duration else npSeek.max.toLong()
                             // v17: glow displays 200ms early, so seek
-                            // 200ms before the line to match what's shown
-                            val lineMs = if (effectTemplate == FxTemplate.GLOW)
-                                (line.timeMs - 200).coerceAtLeast(0) else line.timeMs
+                            // 200ms before the line to match what's shown.
+                            // v28: starlight displays 1s early, same idea.
+                            val earlyMs = when (effectTemplate) {
+                                FxTemplate.GLOW -> 200L
+                                FxTemplate.STARLIGHT -> 1000L
+                                FxTemplate.DASH -> 1500L
+                                else -> 0L
+                            }
+                            val lineMs = (line.timeMs - earlyMs).coerceAtLeast(0)
                             // invert the compressed-timeline scaling used
                             // in refreshLyricDisplay
                             val target = if (dur > 0 && lyricLastMs > dur)
@@ -1706,8 +2390,11 @@ class MainActivity : AppCompatActivity() {
                     // the next round, reshuffled (v11)
                     // shuffle round end -> reshuffled next round;
                     // folder sequential end -> loop from first (v20)
+                    // v49: FOLDER end is handled in PlaybackService
+                    // (activity may be destroyed/recreated while the
+                    // service keeps playing, losing queueKind here).
                     if (state == Player.STATE_ENDED &&
-                        queueKind != QueueKind.NONE
+                        queueKind == QueueKind.SHUFFLE_ALL
                     ) startNextRound()
                 }
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -1718,6 +2405,7 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                 }
             })
+            rehydrateQueueFromSavedIfPlaying()
             updatePlayButtons(controller?.isPlaying == true)
             updateModeButtons()
             onSongChanged(controller?.currentMediaItem)
@@ -2143,6 +2831,9 @@ class MainActivity : AppCompatActivity() {
     ) {
         // v21: lyrics turned off for this song -> title screen stays
         if (lyricLines.isEmpty() || lyricsOffForCurrent()) return
+        // v44: real lyric lines take over from the dash title
+        // screen (three-line breathing) back to current-only
+        dashTitleMode = false
         // If the file's timeline is compressed (player duration shorter
         // than the last lyric timestamp, seen with bad duration metadata),
         // scale position into lyric time. Otherwise trust position as-is.
@@ -2151,11 +2842,13 @@ class MainActivity : AppCompatActivity() {
                 .coerceAtMost((pos * 3) / 2 + 1000)
         else pos
         // v17: glow template shows lyrics 200ms early (user request);
-        // spectrum/ripple timing unchanged. Only while karaoke is up,
-        // so the now-playing lyric line keeps normal timing.
-        if (effectTemplate == FxTemplate.GLOW &&
-            karaokeScreen.visibility == View.VISIBLE
-        ) lyricPos += 200
+        // v28: starlight shows 1s early. Spectrum/ripple timing
+        // unchanged. Only while karaoke is up.
+        if (karaokeScreen.visibility == View.VISIBLE) {
+            if (effectTemplate == FxTemplate.GLOW) lyricPos += 200
+            else if (effectTemplate == FxTemplate.STARLIGHT) lyricPos += 1000
+            else if (effectTemplate == FxTemplate.DASH) lyricPos += 1500
+        }
         val idx = Lyrics.currentIndex(lyricLines, lyricPos)
         val current = if (idx >= 0) lyricLines[idx].text else ""
         if (current.isNotEmpty() && npLyric.text.toString() != current)
@@ -2164,6 +2857,8 @@ class MainActivity : AppCompatActivity() {
         if (karaokeScreen.visibility == View.VISIBLE && !karaScrubbing) {
             fun applyTexts() {
                 karaPrev.textSize = 26f
+                karaCurrent.textSize = karaCurrentTextSize()
+                karaNext.textSize = 30f
                 karaPrev.text = if (idx > 0) lyricLines[idx - 1].text else ""
                 karaCurrent.text = when {
                     idx < 0 -> "♪"
@@ -2176,7 +2871,32 @@ class MainActivity : AppCompatActivity() {
                 val gapMs = lyricLines.getOrNull(idx + 1)
                     ?.let { it.timeMs - lyricLines.getOrNull(idx.coerceAtLeast(0))!!.timeMs }
                     ?: 2000L
-                if (effectTemplate == FxTemplate.GLOW) {
+                if (effectTemplate == FxTemplate.DASH) {
+                    // v48: dust rushes x3 through the fade
+                    // crossfade, back to normal by its end
+                    karaEffectView.triggerDustBoost()
+                    startDashGhost() // old line keeps flying out +1.5s
+                    applyTexts()
+                    karaColumn.animate().cancel()
+                    karaColumn.alpha = 1f
+                    karaColumn.translationY = 0f
+                    animateDashLine(gapMs)
+                } else if (effectTemplate == FxTemplate.STARLIGHT) {
+                    // v27: motion-graphics entrance, variant cycles
+                    // deterministically by line index. v28: lyrics
+                    // shown 1s early and entrance 3x slower
+                    // (280-720ms -> 840-2160ms); fast lines capped
+                    // relative to their gap so text stays readable
+                    // instead of still animating when the next line
+                    // arrives.
+                    applyTexts()
+                    karaColumn.animate().cancel()
+                    karaColumn.alpha = 1f
+                    karaColumn.translationY = 0f
+                    val durMs = (gapMs * 2).coerceIn(840L, 2160L)
+                        .coerceAtMost(maxOf(840L, gapMs * 4 / 3))
+                    animateStarEntrance(idx, durMs)
+                } else if (effectTemplate == FxTemplate.GLOW) {
                     // v13: only glow uses fade out / fade in transition.
                     // Shorten when the next line comes quickly so the
                     // fade never lags behind the singing.
@@ -2219,6 +2939,16 @@ class MainActivity : AppCompatActivity() {
                 karaColumn.alpha = 1f
                 karaColumn.translationY = 0f
                 applyTexts()
+                applyDashVisibility()
+                if (effectTemplate == FxTemplate.STARLIGHT &&
+                    karaDisplayedIndex == Int.MIN_VALUE
+                ) animateStarEntrance(idx, 1800L) // v28: 3x slower
+                else if (effectTemplate == FxTemplate.DASH &&
+                    karaDisplayedIndex == Int.MIN_VALUE
+                ) animateDashLine(
+                    lyricLines.getOrNull(idx + 1)?.let {
+                        it.timeMs - lyricLines.getOrNull(idx.coerceAtLeast(0))!!.timeMs
+                    } ?: 0L)
             }
             karaDisplayedIndex = idx
         }
@@ -2281,6 +3011,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         savePlaybackState()
+        QueueBus.onNextAtEnd = null // v49: don't capture dead activity
         AmplitudeBus.active = false
         handler.removeCallbacks(effectRunnable)
         controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -2336,6 +3067,7 @@ class MainActivity : AppCompatActivity() {
                     songById = cached.associateBy { it.id }
                     headerText.text = "Space Kara DAP · ${songs.size} 首"
                     refreshList()
+                    rehydrateQueueFromSavedIfPlaying()
                     onSongChanged(controller?.currentMediaItem)
                     if (pendingRestore && controller?.currentMediaItem == null) {
                         pendingRestore = false
@@ -2351,6 +3083,7 @@ class MainActivity : AppCompatActivity() {
                 songById = sorted.associateBy { it.id }
                 headerText.text = "Space Kara DAP · ${songs.size} 首"
                 refreshList()
+                rehydrateQueueFromSavedIfPlaying()
                 onSongChanged(controller?.currentMediaItem)
                 // v18: saved song deleted from phone -> clear resume
                 // state instead of showing a dead 繼續播放 bar
@@ -2402,6 +3135,44 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (e: Exception) {
             emptyList()
+        }
+    }
+
+
+    /** v49 root-cause fix: service survives activity destroy/recreate
+     *  (fold/background/process pressure) but queueKind/folderQueueSongs
+     *  are activity fields reset to NONE/empty, and restore only ran
+     *  when nothing was loaded. The last song then ended with nobody
+     *  starting the loop/next round. Re-adopt the persisted queue
+     *  descriptor when the player already has a current item. */
+    private fun rehydrateQueueFromSavedIfPlaying() {
+        val c = controller ?: return
+        if (queueKind != QueueKind.NONE) return
+        val currentId = c.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        if (songs.isEmpty()) return // retried after scan completes
+        val saved = loadSavedPlayback() ?: return
+        val source = readIds(sourceIdsFile()).mapNotNull { songById[it] }
+        val queue = readIds(queueIdsFile()).mapNotNull { songById[it] }
+        when (saved.kind) {
+            QueueKind.FOLDER -> {
+                val src = source.ifEmpty { queue }
+                if (src.none { it.id == currentId }) return
+                folderQueueSongs = src
+                folderShuffle = saved.folderShuffle
+                queueKind = QueueKind.FOLDER
+                updateModeButtons()
+            }
+            QueueKind.SHUFFLE_ALL -> {
+                val src = source.ifEmpty { queue }
+                val idx = src.indexOfFirst { it.id == currentId }
+                if (idx < 0) return
+                shuffleAllOrder = src
+                shuffleAllBaseIndex = idx - c.currentMediaItemIndex
+                shuffleAllNext = shuffleAllBaseIndex + c.mediaItemCount
+                folderQueueSongs = emptyList()
+                queueKind = QueueKind.SHUFFLE_ALL
+            }
+            QueueKind.NONE -> return
         }
     }
 

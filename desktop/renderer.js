@@ -4,6 +4,7 @@ const audio = $('audio');
 
 let config = {};
 let audioPort = 0;
+let audioToken = '';
 let rootFolder = null;
 let songs = []; // {rel, title, artist, album, folder}
 let folderMap = new Map(); // folder -> [songIndex]
@@ -439,7 +440,7 @@ document.addEventListener('visibilitychange', () => {
 // ---------- playback ----------
 function audioUrl(song) {
   const full = song.absPath || (rootFolder + '/' + song.rel);
-  return `http://127.0.0.1:${audioPort}/audio?p=${encodeURIComponent(full)}`;
+  return `http://127.0.0.1:${audioPort}/audio?t=${audioToken}&p=${encodeURIComponent(full)}`;
 }
 function startQueue(base, startSong, mode, folder) {
   resumeCandidate = null;
@@ -1493,6 +1494,7 @@ if ('mediaSession' in navigator) {
   config = init.config || {};
   if (!config.lyricsOff || typeof config.lyricsOff !== 'object') config.lyricsOff = {};
   audioPort = init.audioPort;
+  audioToken = init.audioToken || '';
   platform = init.platform || '';
   lyricsCache = init.lyricsCache || {};
   template = TEMPLATES.includes(config.template) ? config.template : 'glow';

@@ -9,6 +9,7 @@ const { parseAudioArgs, isAudioPath, registryAddCommands, registryRemoveCommands
 
 let win = null;
 let audioPort = 0;
+const audioToken = crypto.randomBytes(32).toString('hex'); // per-launch, never persisted
 let rendererReady = false;
 let pendingOpenFile = null; // audio path waiting for renderer
 
@@ -66,27 +67,45 @@ function writeJson(p, obj) {
 }
 
 // ---------- local audio server (range + CORS for WebAudio analyser) ----------
+// Hardened: per-launch random token required, audio-extension whitelist,
+// and CORS restricted to the app's opaque file:// origin ("null").
+// Requests carrying any other Origin (e.g. a website) are rejected.
+function tokenOk(given) {
+  if (typeof given !== 'string') return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(audioToken);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 function startAudioServer() {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
+      const deny = (code) => { res.writeHead(code); res.end(); };
       try {
         const u = new URL(req.url, 'http://127.0.0.1');
-        if (u.pathname !== '/audio') { res.writeHead(404); return res.end(); }
+        if (u.pathname !== '/audio') return deny(404);
+        const origin = req.headers.origin;
+        if (origin !== undefined && origin !== 'null') return deny(403);
+        if (!tokenOk(u.searchParams.get('t'))) return deny(403);
         const file = u.searchParams.get('p');
-        const stat = fs.statSync(file);
+        if (!isAudioPath(file)) return deny(403);
+        let stat;
+        try { stat = fs.statSync(file); } catch { return deny(404); }
+        if (!stat.isFile()) return deny(404);
         const type = ({ flac: 'audio/flac', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg; codecs=opus', wav: 'audio/wav', webm: 'audio/webm' })[(file.split('.').pop() || '').toLowerCase()] || 'audio/mpeg';
         const range = req.headers.range;
         const headers = {
           'Content-Type': type,
-          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Origin': 'null',
+          'Vary': 'Origin',
           'Accept-Ranges': 'bytes',
         };
         if (range) {
           const m = /bytes=(\d*)-(\d*)/.exec(range);
-          let start = m[1] ? parseInt(m[1], 10) : 0;
-          let end = m[2] ? parseInt(m[2], 10) : stat.size - 1;
-          if (isNaN(start)) start = 0;
+          let start = m && m[1] ? parseInt(m[1], 10) : 0;
+          let end = m && m[2] ? parseInt(m[2], 10) : stat.size - 1;
+          if (isNaN(start) || start < 0) start = 0;
           if (isNaN(end) || end >= stat.size) end = stat.size - 1;
+          if (start > end) return deny(416);
           headers['Content-Range'] = `bytes ${start}-${end}/${stat.size}`;
           headers['Content-Length'] = end - start + 1;
           res.writeHead(206, headers);
@@ -97,8 +116,8 @@ function startAudioServer() {
           fs.createReadStream(file).pipe(res);
         }
       } catch (e) {
-        res.writeHead(500, { 'Access-Control-Allow-Origin': '*' });
-        res.end(String(e));
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
       }
     });
     server.listen(0, '127.0.0.1', () => { audioPort = server.address().port; resolve(); });
@@ -378,10 +397,20 @@ function readTag(file) {
   finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
 }
 
+// ---------- outbound host allowlist (shared by lrclib + httpRequest) ----------
+const HTTP_HOSTS = ['lrclib.net','p1.petitlyrics.com','lyrics.kugou.com','music.163.com',
+  'itunes.apple.com','musicbrainz.org','coverartarchive.org','archive.org'];
+function hostAllowed(host) {
+  return HTTP_HOSTS.includes(host) || host.endsWith('.mzstatic.com') || host.endsWith('.archive.org');
+}
+
 // ---------- LRCLIB proxy ----------
 function fetchJson(url) {
   return new Promise((resolve) => {
-    const req = https.get(url, { headers: { 'User-Agent': 'SpaceKaraDAP/7.8 (personal)' } }, (res) => {
+    let u;
+    try { u = new URL(url); } catch { return resolve(null); }
+    if (u.protocol !== 'https:' || !hostAllowed(u.hostname)) return resolve(null);
+    const req = https.get(url, { headers: { 'User-Agent': 'SpaceKaraDAP/7.14 (personal)' } }, (res) => {
       let data = '';
       res.on('data', (c) => { data += c; if (data.length > 4 * 1024 * 1024) req.destroy(); });
       res.on('end', () => {
@@ -396,18 +425,13 @@ function fetchJson(url) {
 
 
 // ---------- generic allowlisted HTTP (lyrics sources / cover search) ----------
-const HTTP_HOSTS = ['lrclib.net','p1.petitlyrics.com','lyrics.kugou.com','music.163.com',
-  'itunes.apple.com','musicbrainz.org','coverartarchive.org','archive.org'];
-function hostAllowed(host) {
-  return HTTP_HOSTS.includes(host) || host.endsWith('.mzstatic.com') || host.endsWith('.archive.org');
-}
 function httpRequest(opts) {
   return new Promise((resolve) => {
     let u;
     try { u = new URL(opts.url); } catch { return resolve(null); }
     if (u.protocol !== 'https:' || !hostAllowed(u.hostname)) return resolve(null);
     const body = opts.body || null;
-    const headers = Object.assign({ 'User-Agent': 'SpaceKaraDAP/7.8 (personal)' }, opts.headers || {});
+    const headers = Object.assign({ 'User-Agent': 'SpaceKaraDAP/7.14 (personal)' }, opts.headers || {});
     if (body) headers['Content-Length'] = Buffer.byteLength(body);
     const req = https.request(u, { method: opts.method || 'GET', headers }, (res) => {
       if ([301,302,303,307,308].includes(res.statusCode) && res.headers.location) {
@@ -628,6 +652,7 @@ ipcMain.handle('get-init', () => {
     index: readJson(indexPath(), null),
     lyricsCache: readJson(lyricsPath(), {}),
     audioPort,
+    audioToken,
     platform: process.platform,
     initialFile,
     resumeQueue: resume.resumeQueue,
@@ -817,4 +842,4 @@ app.on('window-all-closed', () => app.quit());
 app.on('activate', () => { if (gotLock && (!win || win.isDestroyed())) { rendererReady = false; createWindow(); } });
 
 // exported for local testing only
-if (typeof module !== 'undefined') module.exports = { readTag, scanFolder, readEmbeddedCover, getCover, cacheInfo, httpRequest };
+if (typeof module !== 'undefined') module.exports = { readTag, scanFolder, readEmbeddedCover, getCover, cacheInfo, httpRequest, fetchJson, hostAllowed, startAudioServer, getAudioPort: () => audioPort, getAudioToken: () => audioToken };

@@ -3,6 +3,7 @@
 *.jks
 keystore.properties
 local.properties
+.keystore-password.txt
 
 # Build outputs
 build/
