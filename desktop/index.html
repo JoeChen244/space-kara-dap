@@ -87,13 +87,18 @@
 
   /* karaoke */
   #karaoke { position: relative; background: #000; cursor: pointer; user-select: none; touch-action: none; }
+  #karaoke.cursor-hidden, #karaoke.cursor-hidden * { cursor: none !important; }
   #fx { position: absolute; inset: 0; width: 100%; height: 100%; }
-  #k-lines { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3vh; padding: 0 5vw; text-align: center; pointer-events: none; }
-  #k-prev, #k-next { color: #8a8a8a; font-size: calc(clamp(18px, 3.2vh, 30px) * var(--lyric-scale, 1)); min-height: 1.4em; max-width: 92vw; overflow-wrap: anywhere; }
-  #k-cur { font-size: calc(clamp(30px, 6.5vh, 64px) * var(--lyric-scale, 1)); font-weight: bold; line-height: 1.35; will-change: transform, opacity; max-width: 92vw; overflow-wrap: anywhere; }
-  #k-nolyrics { display: none; flex-direction: column; gap: 12px; align-items: center; }
+  #k-lines { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3vh; padding: 0 5vw; text-align: center; pointer-events: none; overflow: visible; }
+  #k-prev, #k-next { color: #8a8a8a; font-size: calc(clamp(18px, 3.2vh, 30px) * var(--lyric-scale, 1)); min-height: 1.4em; max-width: 92vw; overflow-wrap: anywhere; padding: 0 .35em; }
+  #k-cur { font-size: calc(clamp(30px, 6.5vh, 64px) * var(--lyric-scale, 1)); font-weight: bold; line-height: 1.35; will-change: transform, opacity; max-width: 92vw; overflow-wrap: anywhere; padding: 0 .45em; transform-origin: center center; }
+  #karaoke.dash-lyrics #k-prev, #karaoke.dash-lyrics #k-next { visibility: hidden; min-height: calc(clamp(18px, 3.2vh, 30px) * var(--lyric-scale, 1) * 1.4); }
+  #karaoke.dash-lyrics #k-cur { font-size: calc(clamp(30px, 6.5vh, 64px) * var(--lyric-scale, 1) * .5); min-height: 2.7em; display: flex; align-items: center; justify-content: center; }
+  #k-ghost { position: absolute; left: 4vw; right: 4vw; top: 50%; height: 30vh; margin-top: -15vh; display: none; align-items: center; justify-content: center; text-align: center; pointer-events: none; font-size: calc(clamp(30px, 6.5vh, 64px) * var(--lyric-scale, 1) * .5); font-weight: bold; line-height: 1.35; overflow-wrap: anywhere; padding: 0 .45em; transform-origin: center center; will-change: transform, opacity; z-index: 1; }
+  #k-lines { z-index: 2; }
+  #k-nolyrics { display: none; flex-direction: column; gap: 12px; align-items: center; transform-origin: center center; max-width: 92vw; }
   #k-nl-folder, #k-nl-artist { color: #aaa; font-size: clamp(16px, 2.6vh, 24px); }
-  #k-nl-title { font-size: calc(clamp(30px, 6vh, 58px) * var(--lyric-scale, 1)); font-weight: bold; line-height: 1.35; will-change: transform; max-width: 92vw; overflow-wrap: anywhere; }
+  #k-nl-title { font-size: calc(clamp(30px, 6vh, 58px) * var(--lyric-scale, 1)); font-weight: bold; line-height: 1.35; will-change: transform; max-width: 92vw; overflow-wrap: anywhere; padding: 0 .45em; transform-origin: center center; }
   .k-btn { position: absolute; top: 16px; z-index: 5; background: rgba(40,40,40,.75); transition: opacity .3s; }
   #btn-page { left: 16px; font-size: 16px; padding: 10px 16px; }
   .page-label { color: #888; font-size: 15px; font-weight: normal; }
@@ -181,7 +186,6 @@
 <div id="nowplaying" class="page">
   <div id="np-head">
     <div id="np-head-left"><button id="btn-back">← FileSetting</button><button id="btn-to-karaoke">→ SpaceKara</button></div>
-    <div class="page-label">SongInfo</div>
     <div id="np-head-right"><button id="btn-folder-shuffle">資料夾順播</button></div>
   </div>
   <div id="np-body">
@@ -213,6 +217,7 @@
   <canvas id="fx"></canvas>
   <button id="btn-page" class="k-btn" title="SongInfo">🗎 SongInfo</button>
   <button id="btn-template" class="k-btn">✨ 光暈</button>
+  <div id="k-ghost"></div>
   <div id="k-lines">
     <div id="k-nolyrics">
       <div id="k-nl-folder"></div>

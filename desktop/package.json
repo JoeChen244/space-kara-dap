@@ -2,7 +2,7 @@
   "description": "Space Kara DAP",
   "main": "main.js",
   "name": "music-player",
-  "version": "7.14.0",
+  "version": "7.27.0",
   "devDependencies": {
     "electron": "33.2.1"
   }
