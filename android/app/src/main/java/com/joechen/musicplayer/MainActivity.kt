@@ -92,6 +92,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var miniPlayBtn: Button
     private lateinit var miniNextBtn: Button
 
+    private lateinit var npFolder: TextView
     private lateinit var npTitle: TextView
     private lateinit var npArtist: TextView
     private lateinit var npCover: ImageView
@@ -419,12 +420,21 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        val backBtn = bigButton("← FileSetting", 17f).apply {
-            minWidth = dp(110); minHeight = dp(56)
+        // v51: nav labels shortened (←FILE / →KARAOK, as requested);
+        // both sit left in the top row like PC, shuffle stays far right
+        val backBtn = bigButton("←FILE", 17f).apply {
+            minWidth = dp(96); minHeight = dp(56)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
             setOnClickListener { showPlayer(false) }
+        }
+        val karaBtn = bigButton("→KARAOK", 17f).apply {
+            minWidth = dp(116); minHeight = dp(56)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { leftMargin = dp(10) }
+            setOnClickListener { enterKaraoke() }
         }
         // v11: two-state pill button — ON 「資料夾隨機」,
         // OFF 「資料夾順播」; rounded (pill) background
@@ -437,12 +447,14 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleFolderShuffle() }
         }
         npTopRow.addView(backBtn)
+        npTopRow.addView(karaBtn)
         npTopRow.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         })
         npTopRow.addView(npShuffleBtn)
         playerScreen.addView(npTopRow)
-        playerScreen.addView(text("SongInfo", 22f, Color.WHITE, true).apply { setPadding(0, dp(8), 0, 0) })
+        // v56: "SongInfo" label removed (user ok'd dropping it
+        // for space) — folder name now sits above the title
         val npHeadRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -480,6 +492,13 @@ class MainActivity : AppCompatActivity() {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             ).apply { leftMargin = dp(14) }
         }
+        // v56: folder name above the title, small grey like PC
+        // SongInfo (#np-folder 16px #999); long names ellipsize
+        npFolder = text("", 16f, sub).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        npHeadText.addView(npFolder)
         npTitle = text("", 30f, Color.WHITE, true).apply { maxLines = 2 }
         npHeadText.addView(npTitle)
         npArtist = text("", 20f, sub).apply { maxLines = 1 }
@@ -1704,6 +1723,14 @@ class MainActivity : AppCompatActivity() {
     private fun animateDashLine(gapMs: Long) {
         resetStarTextMotion(keepGhost = true)
         applyDashVisibility()
+        // v50: set the entrance start state synchronously.
+        // resetStarTextMotion leaves alpha=1/scale=1 and the
+        // animator's first update only arrives next vsync, so
+        // the new line flashed full-size for one frame (then
+        // vanished into the fade-in) at every line change.
+        karaCurrent.alpha = 0f
+        karaCurrent.scaleX = 0.3f; karaCurrent.scaleY = 0.3f
+        karaCurrent.translationY = 0f
         val fadeIn = if (gapMs <= 0) 1500f
             else minOf(1500f, gapMs / 2f)
         val total = if (gapMs <= 0) 13500L else gapMs + 1500L
@@ -2780,6 +2807,7 @@ class MainActivity : AppCompatActivity() {
         if (item != null) savePlaybackState()
         val id = item?.mediaId?.toLongOrNull() ?: return
         val song = songById[id] ?: return
+        npFolder.text = song.folder.trim('/').substringAfterLast('/')
         npTitle.text = song.title
         npArtist.text = song.artist
         updateLyricsButton()

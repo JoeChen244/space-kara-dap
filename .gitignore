@@ -20,3 +20,14 @@ node_modules/
 Thumbs.db
 .idea/
 *.iml
+
+# Toolchain / caches
+tools/
+local-maven/
+.gradle-home/
+.kotlin/
+android/tools/
+android/local-maven/
+android/.gradle/
+android/.gradle-home/
+desktop/node_modules/

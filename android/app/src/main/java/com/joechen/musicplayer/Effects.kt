@@ -118,7 +118,7 @@ class KaraokeEffectView(context: Context) : View(context) {
     // <=260 tiny paths at 30 fps,
     // no per-frame allocation (path/HSV arrays reused).
     private class Star(
-        var x: Float, var y: Float, var vy: Float, var drift: Float,
+        var x: Float, var y: Float, var vy: Float,
         var size: Float, var hueShift: Float, var phase: Float,
         var twinkleHz: Float, var life: Float, var maxLife: Float,
         // v32: brightness is fixed at spawn from the loudness at
@@ -344,7 +344,6 @@ class KaraokeEffectView(context: Context) : View(context) {
                 // plunge (same loud-end speed as v28)
                 vy = height * (0.09f + 0.20f * rnd.nextFloat()) *
                     (0.25f + 1.30f * level),
-                drift = (rnd.nextFloat() - 0.5f) * width * 0.04f,
                 // size scales clearly (same loud-end size as v28);
                 // gated trickle stars are tiny
                 size = ((if (big) 24f else 11f) + rnd.nextFloat() * 16f *
@@ -373,9 +372,9 @@ class KaraokeEffectView(context: Context) : View(context) {
         while (it.hasNext()) {
             val st = it.next()
             st.life += dt
+            // v52: vertical fall only — x fixed at spawn, no
+            // horizontal drift/sway (same as desktop v7.21).
             st.y += st.vy * dt
-            st.x += (st.drift +
-                kotlin.math.sin(starTime * 2.8f + st.phase) * width * 0.016f) * dt
             if (st.life >= st.maxLife || st.y > height + 30f) it.remove()
         }
         tickSparkles(level, dt)

@@ -17,9 +17,16 @@
 (function (global) {
   const BANDS = [
     // low 40-160Hz, mid 300-2000Hz, high 4000-10000Hz
-    { floor: 0.09, ratio: 1.3, delta: 0.04, jump: 0.055, cooldown: 0.3 },
-    { floor: 0.075, ratio: 1.26, delta: 0.035, jump: 0.05, cooldown: 0.3 },
-    { floor: 0.055, ratio: 1.3, delta: 0.03, jump: 0.045, cooldown: 0.3 },
+    // v7.25: sensitivity matched to phone v55 (user-approved
+    // feel): lower floors/ratios/jumps so passionate vocals
+    // (mid) and drum hits (low) both fire and sustained loud
+    // passages keep triggering; high band floor dropped so
+    // cymbals can fire. Byte energies are dB-mapped, so these
+    // are calibrated in desktop scale, not copied from phone.
+    // Silence still gated by SILENCE_LEVEL; no auto-gain.
+    { floor: 0.035, ratio: 1.16, delta: 0.025, jump: 0.035, cooldown: 0.3 },
+    { floor: 0.03, ratio: 1.13, delta: 0.022, jump: 0.032, cooldown: 0.3 },
+    { floor: 0.018, ratio: 1.16, delta: 0.02, jump: 0.03, cooldown: 0.3 },
   ];
   const SILENCE_LEVEL = 0.008; // time-domain RMS below this = silence
 
@@ -61,14 +68,15 @@
         const loudEnough = level >= SILENCE_LEVEL && energy >= cfg.floor;
         const standsOut = energy >= baseline * cfg.ratio + cfg.delta * 0.5;
         const jumped = energy - prev >= cfg.jump &&
-          energy >= baseline * 1.14 + cfg.delta * 0.5;
+          energy >= baseline * 1.06 + cfg.delta * 0.5;
         if (loudEnough && (standsOut || jumped) &&
             now >= this.warmupUntil && now >= this.coolUntil[bi]) {
           fired.push(bi);
           this.coolUntil[bi] = now + cfg.cooldown;
         }
-        // Lower-envelope baseline: fall fast, rise very slowly.
-        const tau = energy > baseline ? 4.0 : 0.25;
+        // Lower-envelope baseline: fall fast (into the gaps
+        // between beats, like phone v55), rise very slowly.
+        const tau = energy > baseline ? 4.0 : 0.12;
         const alpha = 1 - Math.exp(-dt / tau);
         this.baseline[bi] = baseline + (energy - baseline) * alpha;
         // Short-term smoothed previous energy for jump detection.

@@ -21,7 +21,6 @@ import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.exp
 import kotlin.math.sqrt
 
 /**
@@ -62,14 +61,11 @@ class PlaybackService : MediaSessionService() {
     private var visualizer: Visualizer? = null
     private var bassAvg = 0.0
     @Volatile private var lastRms = 0.0
-    // v31 adaptive calibration (see adaptiveNormalize)
-    private var peakRms = 0.0
-    private var lastCaptureMs = 0L
     private var zeroSinceMs = 0L
     private var fallbackNormalized = false
     private var lastBeatMs = 0L
-    // running averages + cooldowns per ripple band (low/mid/high)
-    private val bandAvg = DoubleArray(3)
+    // valley baselines + cooldowns per ripple band (low/mid/high)
+    private val bandBase = DoubleArray(3)
     private val bandLastMs = LongArray(3)
 
     override fun onCreate() {
@@ -284,7 +280,6 @@ class PlaybackService : MediaSessionService() {
             AmplitudeBus.amplitude = 0f
             lastRms = 0.0
             zeroSinceMs = 0L
-            lastCaptureMs = 0L
             val range = Visualizer.getCaptureSizeRange()
             viz.captureSize = range[1].coerceAtMost(1024)
             val rate = min(Visualizer.getMaxCaptureRate(), 20_000) // 20 Hz
@@ -311,7 +306,7 @@ class PlaybackService : MediaSessionService() {
             viz.enabled = true
             visualizer = viz
             bassAvg = 0.0
-            bandAvg.fill(0.0)
+            bandBase.fill(0.0)
             bandLastMs.fill(0L)
         } catch (t: Throwable) {
             // No permission / device quirk: effects stay still,
@@ -348,17 +343,10 @@ class PlaybackService : MediaSessionService() {
         if (waveform.isEmpty()) return
         lastRms = sqrt(sumSq / waveform.size)
         val now = System.currentTimeMillis()
-        val dt = if (lastCaptureMs == 0L) 0.05
-            else ((now - lastCaptureMs) / 1000.0).coerceIn(0.0, 1.0)
-        lastCaptureMs = now
-        // v37 AGC baseline: instant attack, ~5 s decay. The
-        // reference re-baselines a few seconds after the user
-        // changes device volume, so 20% and 80% volume give
-        // similar effect strength; short verse/chorus contrast
-        // is preserved because decay is gradual, not per-frame
-        // normalization. Long quiet passages slowly baseline up.
-        peakRms = max(lastRms, peakRms * exp(-dt / 5.0))
-        AmplitudeBus.amplitude = adaptiveNormalize(lastRms)
+        // v53: auto-gain removed (all templates). Raw level against
+        // a fixed reference, same as spectrum since v51: device
+        // volume and real peaks show through, silence stays 0.
+        AmplitudeBus.amplitude = rawNormalize(lastRms)
         maybeFallbackToNormalized(now)
     }
 
@@ -384,10 +372,16 @@ class PlaybackService : MediaSessionService() {
         }
 
         if (mode == FxTemplate.RIPPLE) {
-            // Trigger ripples on a big energy swing in ANY band
-            // (low / mid / high), not only the bass beat. Each band
-            // has its own running average and cooldown; the view
-            // spawns the ring at a random position, tinted by band.
+            // Trigger ripples on an energy swing in ANY band
+            // (low = drums, mid = vocal swell, high = cymbals).
+            // v55: valley-baseline trigger instead of the old
+            // moving-average x1.8. The average chased sustained
+            // loud passages, so heavy beats stopped triggering;
+            // a baseline that falls fast into the gaps between
+            // beats and rises slowly lets every beat / vocal
+            // swell clear it. This is only the trigger reference:
+            // effect strength still follows raw volume (no
+            // auto-gain, amp x2.5 mapping unchanged).
             fun bandEnergy(fLo: Double, fHi: Double): Double {
                 var sum = 0.0
                 var count = 0
@@ -404,37 +398,40 @@ class PlaybackService : MediaSessionService() {
                 bandEnergy(300.0, 2000.0),
                 bandEnergy(4000.0, 10000.0)
             )
-            // Absolute energy floors. v8 used 0.02/0.012/0.008, which
-            // sits inside the Visualizer FFT noise floor: during
-            // silent parts the running averages decayed toward zero,
-            // so tiny noise bins were >1.5x average and fired ripples.
-            // v31: FFT magnitudes are AS_PLAYED too, so scale the
-            // absolute floors by the adaptive reference (at full
-            // volume peakRms~0.15 the old values are restored).
-            val refScale = (refRms() / 0.15).coerceIn(0.01, 1.5)
-            val thresholds = doubleArrayOf(
-                0.06 * refScale, 0.045 * refScale, 0.035 * refScale)
-            AmplitudeBus.bass = adaptiveNormalize(energies[0])
+            // Absolute energy floors, calibrated for ~60% device
+            // volume (v54 floors 0.024/0.018/0.014 left mid/high
+            // almost unreachable; high-band mean energy sits an
+            // order of magnitude below the old floor). The hard
+            // silence gate below still blocks FFT noise.
+            val thresholds = doubleArrayOf(0.010, 0.008, 0.0022)
+            AmplitudeBus.bass = rawNormalize(energies[0])
             val now = System.currentTimeMillis()
             // Hard silence gate from the waveform RMS: near-digital
             // silence (RMS < ~-36 dBFS) never triggers, whatever the
             // FFT noise floor does.
-            val audible = lastRms > max(SILENCE_FLOOR,
-                peakRms * 0.04)
+            val audible = lastRms > SILENCE_FLOOR
             for (band in 0..2) {
                 val e = energies[band]
-                val avg = bandAvg[band]
-                if (audible && avg > 0 && e > avg * 1.8 && e > thresholds[band] &&
-                    now - bandLastMs[band] > 300 && now - lastBeatMs > 160
+                val base = bandBase[band]
+                if (audible && base > 0 && e > base * 1.65 &&
+                    e > thresholds[band] &&
+                    now - bandLastMs[band] > 300 &&
+                    now - lastBeatMs > 200
                 ) {
                     bandLastMs[band] = now
                     lastBeatMs = now
-                    val strength = min(1.0, e / max(avg, 1e-6) / 3.0).toFloat()
+                    val strength = min(1.0, e / max(base, 1e-6) / 3.0).toFloat()
                     AmplitudeBus.pushRipple(band, strength)
                 }
-                // floor the average so it cannot collapse in silence
-                bandAvg[band] = max(thresholds[band] * 0.5,
-                    if (avg == 0.0) e else avg * 0.92 + e * 0.08)
+                // Valley baseline: fall fast (0.15/frame at 20 Hz)
+                // into gaps, rise slowly (0.06/frame) under
+                // sustained energy; floored so it cannot collapse
+                // to the noise floor in silence.
+                bandBase[band] = max(thresholds[band] * 0.4, when {
+                    base == 0.0 -> e
+                    e < base -> base + (e - base) * 0.15
+                    else -> base + (e - base) * 0.06
+                })
             }
         } else if (mode == FxTemplate.SPECTRUM) {
             val fMin = ln(40.0)
@@ -442,35 +439,27 @@ class PlaybackService : MediaSessionService() {
             for (b in 0 until 24) {
                 val freq = kotlin.math.exp(fMin + (fMax - fMin) * b / 23.0)
                 val bin = (freq / binHz).toInt()
+                // Fixed reference (see rawNormalize); no auto-gain.
                 AmplitudeBus.bands[b] =
-                    if (bin >= bins) 0f else adaptiveNormalize(magnitude(bin))
+                    if (bin >= bins) 0f else rawNormalize(magnitude(bin))
             }
         }
     }
 
-    private fun refRms(): Double = max(peakRms, MIN_REF)
-
     /**
-     * v31 GLOBAL calibration for AS_PLAYED (all templates).
-     * v30 read real output level but kept the old absolute
-     * mapping (gate ~-32 dBFS RMS): at normal device volume the
-     * scaled waveform sits far below that, so starlight/glow —
-     * and glow/spectrum/ripple too — all went dead.
-     * v37: user found effects only reached desired strength
-     * above half device volume — the old absolute floors
-     * (silence 0.003 / MIN_REF 0.010) ate low-volume signal.
-     * Floors are now near digital silence (raw <= 0.0006 gives
-     * exactly 0; true silence is 0 regardless of gain) and
-     * MIN_REF 0.002 caps AGC gain at ~37 dB so noise is not
-     * amplified without limit. Above the floor loudness is
-     * relative to the AGC peak reference: amp = 0.82 +
-     * relDb/42. Chorus near peak ~0.72-0.82, verse ~12 dB
-     * down ~0.53 — similar at 20% or 80% device volume once
-     * the reference adapts (~2-3 s).
+     * v53: the only level mapping (auto-gain removed from all
+     * templates; spectrum already used this since v51).
+     * v54: raw amplified x2.5 before the mapping (fixed
+     * reference 0.15 -> 0.06) so effects reach the old
+     * full-volume feel around 60% device volume and volume
+     * differences show more; amp = 0.82 + relDb/42 against
+     * 0.06, i.e. +0.19 over v53 at every level, clamped at 1.
+     * Silence check uses the ORIGINAL raw (<= 0.0006 = 0),
+     * so the noise floor is not amplified into effects.
      */
-    private fun adaptiveNormalize(raw: Double): Float {
+    private fun rawNormalize(raw: Double): Float {
         if (raw <= SILENCE_FLOOR) return 0f
-        val relDb = 20.0 * log10(raw / refRms())
+        val relDb = 20.0 * log10(raw * 2.5 / 0.15)
         return (0.82 + relDb / 42.0).coerceIn(0.0, 1.0).toFloat()
     }
 
@@ -495,8 +484,7 @@ class PlaybackService : MediaSessionService() {
             viz.scalingMode = Visualizer.SCALING_MODE_NORMALIZED
             viz.enabled = true
             fallbackNormalized = true
-            peakRms = 0.0
-            bandAvg.fill(0.0)
+            bandBase.fill(0.0)
             Log.w("MusicPlayer", "AS_PLAYED silent while playing; NORMALIZED fallback")
         } catch (_: Throwable) {
         }
@@ -505,7 +493,6 @@ class PlaybackService : MediaSessionService() {
 
     private companion object {
         const val SILENCE_FLOOR = 0.0006
-        const val MIN_REF = 0.002
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
